@@ -1,0 +1,7 @@
+# Video Study Agent — Hugging Face deployment dependencies.
+# yt-dlp is kept unpinned-high on purpose: YouTube/Facebook change
+# often, and a rebuild should pick up the newest extractor fixes.
+yt-dlp>=2025.1.1
+faster-whisper>=1.1,<2
+PyMuPDF>=1.24
+numpy>=1.26

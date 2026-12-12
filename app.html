@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Video Study Agent</title>
+<style>
+:root{--bg:#0f1b2d;--panel:#16263d;--gold:#d4a017;--text:#eef3fa;--muted:#9db4cf;--me:#1d4e79;--agent:#1a2f4a}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,'Noto Sans',sans-serif;background:var(--bg);color:var(--text);height:100vh;display:flex;flex-direction:column}
+header{padding:12px 16px;background:var(--panel);display:flex;align-items:center;gap:10px;border-bottom:2px solid var(--gold)}
+header h1{font-size:1.1rem;margin:0;flex:1}
+header button{background:none;border:1px solid var(--muted);color:var(--text);border-radius:8px;padding:6px 10px;cursor:pointer}
+#modes{display:flex;gap:8px;padding:10px 16px;flex-wrap:wrap;background:var(--panel)}
+.mode{border:1px solid var(--muted);background:none;color:var(--text);border-radius:999px;padding:7px 14px;cursor:pointer;font-size:.92rem}
+.mode.on{background:var(--gold);color:#111;border-color:var(--gold);font-weight:700}
+#chat{flex:1;overflow-y:auto;padding:16px;display:flex;flex-direction:column;gap:12px}
+.msg{max-width:88%;padding:12px 14px;border-radius:16px;line-height:1.55;white-space:pre-wrap;word-wrap:break-word}
+.me{align-self:flex-end;background:var(--me);border-bottom-right-radius:4px}
+.agent{align-self:flex-start;background:var(--agent);border-bottom-left-radius:4px}
+.agent a{color:#8ecae6}.agent h3{margin:.4em 0;color:#f2c94c}
+.agent pre{background:#0a1424;padding:10px;border-radius:8px;white-space:pre-wrap;font-size:.9rem}
+.chips{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.chip{background:var(--gold);color:#111;border-radius:999px;padding:6px 12px;text-decoration:none;font-weight:700;font-size:.88rem}
+#bar{display:flex;gap:8px;padding:12px 16px;background:var(--panel)}
+#input{flex:1;padding:13px;border-radius:999px;border:1px solid var(--muted);background:var(--bg);color:var(--text);font-size:1rem}
+#send{background:var(--gold);border:0;border-radius:999px;padding:0 22px;font-weight:700;cursor:pointer;font-size:1rem}
+#send:disabled{opacity:.5}
+#drawer{position:fixed;inset:0;background:rgba(0,0,0,.6);display:none}
+#drawer .box{background:var(--panel);margin:8vh auto;max-width:560px;max-height:80vh;overflow:auto;border-radius:14px;padding:18px}
+#drawer li{margin:12px 0;line-height:1.5}#drawer a{color:#8ecae6}
+.typing{color:var(--muted);font-style:italic}
+</style></head><body>
+<header><h1>🎓 Video Study Agent</h1>
+<button onclick="openMemory()">🗂 Past studies</button>
+<button onclick="openSettings()">⚙ Server</button></header>
+<div id="modes">
+<button class="mode on" data-m="student">📚 Student notes</button>
+<button class="mode" data-m="creator">🎬 Creator style</button>
+<button class="mode" data-m="prompt">🤖 AI prompt</button>
+</div>
+<div id="chat"></div>
+<div id="bar"><input id="input" placeholder="Paste a video link, or ask about the last video…">
+<button id="send">Send</button></div>
+<div id="drawer"><div class="box" id="drawerBox"></div></div>
+<script>
+const chat=document.getElementById('chat'),input=document.getElementById('input'),send=document.getElementById('send');
+let currentSlug=null;
+const server=()=>localStorage.getItem('vsa_server')||'';
+const password=()=>localStorage.getItem('vsa_password')||'';
+const authHeaders=()=>password()?{'X-App-Password':password()}:{};
+const fileUrl=p=>server()+p+(password()?'?pw='+encodeURIComponent(password()):'');
+document.querySelectorAll('.mode').forEach(b=>b.onclick=()=>b.classList.toggle('on'));
+const modes=()=>[...document.querySelectorAll('.mode.on')].map(b=>b.dataset.m);
+function add(html,who='agent'){const d=document.createElement('div');d.className='msg '+who;d.innerHTML=html;chat.appendChild(d);chat.scrollTop=chat.scrollHeight;return d}
+function esc(s){return String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
+add(`Assalam-o-Alaikum! Paste any <b>YouTube or Facebook video link</b> and I will study it for you.\n\n📚 <b>Student notes</b> — summary, key points, quiz, flashcards, slides\n🎬 <b>Creator style</b> — hook, structure, pacing, why it works\n🤖 <b>AI prompt</b> — reverse-engineer the generation prompt\n\nPick modes above, paste a link, and after studying you can ask me questions about the video.`);
+async function api(path,body){const r=await fetch(server()+path,{method:'POST',headers:{'Content-Type':'application/json',...authHeaders()},body:JSON.stringify(body)});const d=await r.json();if(!r.ok)throw new Error(d.error||r.status);return d}
+function studyHtml(r){
+  const n=r.notes||{},ev=r.evaluation||{};
+  let h=`<h3>✅ ${esc(r.title)}</h3>${esc(r.uploader)} · ${esc(r.duration_fmt)} · evaluation <b>${esc(ev.verdict)}</b> (${ev.passed}/${ev.total} grounded)\n\n<b>Summary:</b> ${esc(n.summary)}\n\n<b>Key points:</b>\n`+(n.key_points||[]).map(k=>`• [${esc(k.ts)}] ${esc(k.point)}`).join('\n');
+  if(r.style){const s=r.style;h+=`\n\n<h3>🎬 Creator style</h3><b>Hook (${esc(s.hook?.hook_type)}):</b> ${esc(s.hook?.first_10_seconds)}\n<b>Why it works:</b>\n`+(s.why_it_works||[]).map(w=>'• '+esc(w)).join('\n')+`\n<b>Reusable formula:</b>\n`+(s.reusable_formula||[]).map((w,i)=>(i+1)+'. '+esc(w)).join('\n')}
+  if(r.prompt){const p=r.prompt;h+=`\n\n<h3>🤖 AI prompt (looks AI-generated: ${esc(p.ai_generated_likelihood)})</h3><pre>${esc(p.main_prompt)}</pre><b>Negative:</b> ${esc(p.negative_prompt)}`}
+  h+=`<div class="chips"><a class="chip" target="_blank" href="${fileUrl(`/study/${r.slug}/notes.md`)}">📝 Notes</a><a class="chip" target="_blank" href="${fileUrl(`/study/${r.slug}/slides.html`)}">🖥 Slides</a><a class="chip" target="_blank" href="${fileUrl(`/study/${r.slug}/notes.pdf`)}">📄 PDF</a>`+(r.style?`<a class="chip" target="_blank" href="${fileUrl(`/study/${r.slug}/style.md`)}">🎬 Style</a>`:'')+(r.prompt?`<a class="chip" target="_blank" href="${fileUrl(`/study/${r.slug}/prompt.md`)}">🤖 Prompt</a>`:'')+`</div>\nAsk me anything about this video 👇`;
+  return h}
+async function handle(){
+  const text=input.value.trim();if(!text)return;input.value='';add(esc(text),'me');send.disabled=true;
+  const wait=add('<span class="typing">Working… studying a video takes 1–3 minutes.</span>');
+  try{
+    if(/^https?:\/\//.test(text)){
+      const r=await api('/api/study',{url:text,modes:modes().length?modes():['student']});
+      currentSlug=r.slug;wait.innerHTML=studyHtml(r);
+    }else if(currentSlug){
+      const r=await api('/api/ask',{slug:currentSlug,question:text});
+      wait.innerHTML=esc(r.answer)+(r.timestamps?.length?`\n\n⏱ ${r.timestamps.map(esc).join(', ')}`:'');
+    }else{
+      wait.innerHTML='Paste a video link first, then I can answer questions about it.';
+    }
+  }catch(e){wait.innerHTML='⚠️ '+esc(e.message)}
+  send.disabled=false;chat.scrollTop=chat.scrollHeight;input.focus()}
+send.onclick=handle;input.addEventListener('keydown',e=>{if(e.key==='Enter')handle()});
+const drawer=document.getElementById('drawer'),box=document.getElementById('drawerBox');
+drawer.onclick=e=>{if(e.target===drawer)drawer.style.display='none'};
+async function openMemory(){
+  drawer.style.display='block';box.innerHTML='<h3>🗂 Past studies</h3>Loading…';
+  try{const r=await fetch(server()+'/api/studies',{headers:authHeaders()});const list=await r.json();
+    if(!r.ok)throw new Error(list.error||r.status);
+    box.innerHTML='<h3>🗂 Past studies (memory)</h3><ul>'+(list.length?list.slice().reverse().map(e=>`<li><b>${esc(e.title)}</b><br>${esc(e.studied_at.slice(0,10))} · eval ${esc(e.eval_verdict||'?')} · <a href="#" onclick="reopen('${e.slug}');return false">reopen &amp; ask</a> · <a target="_blank" href="${fileUrl(`/study/${e.slug}/notes.md`)}">notes</a> · <a target="_blank" href="${fileUrl(`/study/${e.slug}/slides.html`)}">slides</a></li>`).join(''):'<li>None yet.</li>')+'</ul>';
+  }catch(e){box.innerHTML='⚠️ Cannot reach the agent server. Check ⚙ Server settings.'}}
+function reopen(slug){currentSlug=slug;drawer.style.display='none';add('Reopened that study from memory. Ask me anything about it 👇')}
+function openSettings(){
+  drawer.style.display='block';
+  box.innerHTML=`<h3>⚙ Agent server</h3><p>The app talks to the Video Study Agent service. Leave the address empty if this page was served by the service itself. In the Android app, enter the service address, e.g. <code>https://yourname-video-study-agent.hf.space</code> (Hugging Face) or <code>http://192.168.1.10:8765</code> (home Wi-Fi).</p>
+  <input id="srv" style="width:100%;padding:12px;border-radius:8px" placeholder="https://yourname-video-study-agent.hf.space" value="${esc(server())}">
+  <p>App password (only if the service has one):</p>
+  <input id="pw" type="password" style="width:100%;padding:12px;border-radius:8px" placeholder="App password" value="${esc(password())}">
+  <p><button class="chip" onclick="localStorage.setItem('vsa_server',document.getElementById('srv').value.trim().replace(/\\/$/,''));localStorage.setItem('vsa_password',document.getElementById('pw').value);drawer.style.display='none';add('Server saved.')">Save</button></p>`}
+</script></body></html>
