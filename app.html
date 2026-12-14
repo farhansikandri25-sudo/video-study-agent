@@ -43,16 +43,24 @@ header button{background:none;border:1px solid var(--muted);color:var(--text);bo
 <script>
 const chat=document.getElementById('chat'),input=document.getElementById('input'),send=document.getElementById('send');
 let currentSlug=null;
-const server=()=>localStorage.getItem('vsa_server')||'';
+const DEFAULT_SERVER='https://video-study-agent-production.up.railway.app';
+function normalizeServer(v){v=(v||'').trim().replace(/\/+$/,'');if(!v)return '';if(!/^https?:\/\//i.test(v))v='https://'+v;return v}
+const server=()=>normalizeServer(localStorage.getItem('vsa_server'))||DEFAULT_SERVER;
 const password=()=>localStorage.getItem('vsa_password')||'';
 const authHeaders=()=>password()?{'X-App-Password':password()}:{};
 const fileUrl=p=>server()+p+(password()?'?pw='+encodeURIComponent(password()):'');
 document.querySelectorAll('.mode').forEach(b=>b.onclick=()=>b.classList.toggle('on'));
+let myRole=null;
+async function applyRole(){try{const r=await fetch(server()+'/api/whoami',{headers:authHeaders()});const d=await r.json().catch(()=>({}));myRole=r.ok?d.role:null}catch(e){myRole=null}
+  const student=myRole==='student';
+  document.querySelectorAll('.mode[data-m="creator"],.mode[data-m="prompt"]').forEach(b=>{b.style.display=student?'none':'';if(student)b.classList.remove('on')});
+  if(student)document.querySelector('.mode[data-m="student"]').classList.add('on');}
+applyRole();
 const modes=()=>[...document.querySelectorAll('.mode.on')].map(b=>b.dataset.m);
 function add(html,who='agent'){const d=document.createElement('div');d.className='msg '+who;d.innerHTML=html;chat.appendChild(d);chat.scrollTop=chat.scrollHeight;return d}
 function esc(s){return String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
 add(`Assalam-o-Alaikum! Paste any <b>YouTube or Facebook video link</b> and I will study it for you.\n\n📚 <b>Student notes</b> — summary, key points, quiz, flashcards, slides\n🎬 <b>Creator style</b> — hook, structure, pacing, why it works\n🤖 <b>AI prompt</b> — reverse-engineer the generation prompt\n\nPick modes above, paste a link, and after studying you can ask me questions about the video.`);
-async function api(path,body){const r=await fetch(server()+path,{method:'POST',headers:{'Content-Type':'application/json',...authHeaders()},body:JSON.stringify(body)});const d=await r.json();if(!r.ok)throw new Error(d.error||r.status);return d}
+async function api(path,body){let r;try{r=await fetch(server()+path,{method:'POST',headers:{'Content-Type':'application/json',...authHeaders()},body:JSON.stringify(body)})}catch(e){throw new Error('Cannot reach the agent server at '+server()+' — check your internet, then tap ⚙ Server and confirm the address and app password.')}const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error((d.error||('Server error '+r.status))+' (server: '+server()+')');return d}
 function studyHtml(r){
   const n=r.notes||{},ev=r.evaluation||{};
   let h=`<h3>✅ ${esc(r.title)}</h3>${esc(r.uploader)} · ${esc(r.duration_fmt)} · evaluation <b>${esc(ev.verdict)}</b> (${ev.passed}/${ev.total} grounded)\n\n<b>Summary:</b> ${esc(n.summary)}\n\n<b>Key points:</b>\n`+(n.key_points||[]).map(k=>`• [${esc(k.ts)}] ${esc(k.point)}`).join('\n');
@@ -83,13 +91,13 @@ async function openMemory(){
   try{const r=await fetch(server()+'/api/studies',{headers:authHeaders()});const list=await r.json();
     if(!r.ok)throw new Error(list.error||r.status);
     box.innerHTML='<h3>🗂 Past studies (memory)</h3><ul>'+(list.length?list.slice().reverse().map(e=>`<li><b>${esc(e.title)}</b><br>${esc(e.studied_at.slice(0,10))} · eval ${esc(e.eval_verdict||'?')} · <a href="#" onclick="reopen('${e.slug}');return false">reopen &amp; ask</a> · <a target="_blank" href="${fileUrl(`/study/${e.slug}/notes.md`)}">notes</a> · <a target="_blank" href="${fileUrl(`/study/${e.slug}/slides.html`)}">slides</a></li>`).join(''):'<li>None yet.</li>')+'</ul>';
-  }catch(e){box.innerHTML='⚠️ Cannot reach the agent server. Check ⚙ Server settings.'}}
+  }catch(e){box.innerHTML='⚠️ Cannot reach the agent server at '+esc(server())+'. Check your internet, then tap ⚙ Server and confirm the address and app password.'}}
 function reopen(slug){currentSlug=slug;drawer.style.display='none';add('Reopened that study from memory. Ask me anything about it 👇')}
 function openSettings(){
   drawer.style.display='block';
-  box.innerHTML=`<h3>⚙ Agent server</h3><p>The app talks to the Video Study Agent service. Leave the address empty if this page was served by the service itself. In the Android app, enter the service address, e.g. <code>https://yourname-video-study-agent.hf.space</code> (Hugging Face) or <code>http://192.168.1.10:8765</code> (home Wi-Fi).</p>
-  <input id="srv" style="width:100%;padding:12px;border-radius:8px" placeholder="https://yourname-video-study-agent.hf.space" value="${esc(server())}">
-  <p>App password (only if the service has one):</p>
+  box.innerHTML=`<h3>⚙ Agent server</h3><p>The app talks to the Video Study Agent service. The correct address is already filled in below — you normally do not need to change it. Just make sure the app password is entered.</p>
+  <input id="srv" style="width:100%;padding:12px;border-radius:8px" placeholder="https://video-study-agent-production.up.railway.app" value="${esc(server())}">
+  <p>App password:</p>
   <input id="pw" type="password" style="width:100%;padding:12px;border-radius:8px" placeholder="App password" value="${esc(password())}">
-  <p><button class="chip" onclick="localStorage.setItem('vsa_server',document.getElementById('srv').value.trim().replace(/\\/$/,''));localStorage.setItem('vsa_password',document.getElementById('pw').value);drawer.style.display='none';add('Server saved.')">Save</button></p>`}
+  <p><button class="chip" onclick="localStorage.setItem('vsa_server',normalizeServer(document.getElementById('srv').value));localStorage.setItem('vsa_password',document.getElementById('pw').value);drawer.style.display='none';applyRole();add('Server saved: '+esc(server()))">Save</button></p>`}
 </script></body></html>

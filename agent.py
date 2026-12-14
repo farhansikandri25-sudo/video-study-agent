@@ -28,6 +28,12 @@ deploy/huggingface/; all optional locally):
   GEMINI_MODEL     override the Gemini model name.
   APP_PASSWORD     if set, the API requires this password
                    (X-App-Password header or ?pw= query).
+                   This is the OWNER (teacher) password: full
+                   access to all modes.
+  STUDENT_PASSWORD optional second password for students:
+                   student mode + follow-up questions only;
+                   creator-style and AI-prompt modes are
+                   rejected server-side for this role.
   VSA_DATA_DIR     where studies/ + index.json live (memory).
                    On Hugging Face (SPACE_ID set) /data is used
                    when writable; otherwise next to this file.
@@ -71,6 +77,7 @@ GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
 GEMINI_API_KEY = (os.environ.get("GEMINI_API_KEY")
                   or os.environ.get("GOOGLE_API_KEY") or "")
 APP_PASSWORD = os.environ.get("APP_PASSWORD", "")
+STUDENT_PASSWORD = os.environ.get("STUDENT_PASSWORD", "")
 WHISPER_MODEL = os.environ.get("VSA_WHISPER_MODEL", "base")
 
 
@@ -312,6 +319,7 @@ def creator_style_analysis(meta, transcript_lines, frame_paths, words_per_min):
  "reusable_formula": ["step-by-step formula another creator can copy"],
  "improvements": ["honest weaknesses and fixes"]
 }}
+Rules: every start_sec MUST come from the transcript [m:ss] markers and must NEVER exceed the video duration ({meta['duration']} seconds); the final beat starts before the end, not after it. Be specific to THIS video (quote its actual words/images), never generic advice.
 Measured narration speed: {words_per_min:.0f} words/minute. Video title: {meta['title']} | Uploader: {meta['uploader']} | Duration: {fmt_ts(meta['duration'])}
 Transcript:
 {transcript_lines[:60000]}"""
@@ -320,7 +328,9 @@ Transcript:
 
 def prompt_reverse_engineer(meta, transcript_lines, frame_paths):
     """Mode 3 — AI-VIDEO PROMPT reverse-engineering from key frames."""
-    prompt = f"""You are an AI-video prompt engineer. The attached images are key frames from a video. Judge whether it looks AI-generated, then write the likely generation PROMPT(S) that created it, ready to reuse in tools like Veo/Runway/Kling. Return ONLY valid JSON:
+    prompt = f"""You are an AI-video prompt engineer. The attached images are key frames from a video. Judge whether it looks AI-generated, then write the likely generation PROMPT(S) that created it, ready to reuse in tools like Veo/Runway/Kling.
+Calibration rules (important): clean 2D vector animation, cartoons, motion graphics, stock footage and polished editing are NOT evidence of AI generation — most educational animation is human-made. Rate "high" ONLY with concrete artifacts (extra/melted fingers, garbled text, morphing faces/objects, impossible physics, inconsistent characters between frames). If frames show consistent hand-drawn/vector style with no artifacts, rate "low" and say it looks human-made, while still giving a prompt to recreate the look. Evidence must describe what is actually visible in the frames, and the prompt's style MUST match the frames exactly (2D vector stays 2D vector — never upgrade it to 3D/photoreal).
+Return ONLY valid JSON:
 {{
  "ai_generated_likelihood": "high / medium / low",
  "evidence": ["visual clues: hands, text, physics, skin, consistency..."],
@@ -804,15 +814,27 @@ def serve(port=8765, host="0.0.0.0"):
             self.send_bytes(json.dumps(obj, ensure_ascii=False).encode(),
                             "application/json; charset=utf-8", code)
 
-        def authorized(self, query):
-            """Password gate: only enforced when APP_PASSWORD is set.
-            Accepts the X-App-Password header (app) or ?pw= (file
-            links opened in a browser)."""
+        def role(self, query):
+            """Two-password gate. APP_PASSWORD = owner (teacher,
+            full access); STUDENT_PASSWORD = student (student mode
+            + follow-up questions only). Accepts the X-App-Password
+            header (app) or ?pw= (file links opened in a browser).
+            Returns "owner", "student", or None (rejected). When no
+            APP_PASSWORD is set (local use) everyone is owner, as
+            before."""
             if not APP_PASSWORD:
-                return True
+                return "owner"
             given = (self.headers.get("X-App-Password")
                      or (query.get("pw") or [""])[0])
-            return hmac.compare_digest(given, APP_PASSWORD)
+            if given and hmac.compare_digest(given, APP_PASSWORD):
+                return "owner"
+            if (STUDENT_PASSWORD and given
+                    and hmac.compare_digest(given, STUDENT_PASSWORD)):
+                return "student"
+            return None
+
+        def authorized(self, query):
+            return self.role(query) is not None
 
         def deny(self):
             self.send_json(
@@ -834,7 +856,15 @@ def serve(port=8765, host="0.0.0.0"):
                     "gemini_configured": gemini_available(),
                     "gemini_model": GEMINI_MODEL,
                     "password_required": bool(APP_PASSWORD),
+                    "student_version_available": bool(STUDENT_PASSWORD),
                     "studies_in_memory": len(load_index())})
+            elif path == "/api/whoami":
+                role = self.role(query)
+                if role is None:
+                    return self.deny()
+                self.send_json({
+                    "role": role,
+                    "student_version_available": bool(STUDENT_PASSWORD)})
             elif path == "/api/studies":
                 if not self.authorized(query):
                     return self.deny()
@@ -859,14 +889,32 @@ def serve(port=8765, host="0.0.0.0"):
         def do_POST(self):
             try:
                 split = urlsplit(self.path)
-                if not self.authorized(parse_qs(split.query)):
+                role = self.role(parse_qs(split.query))
+                if role is None:
                     return self.deny()
                 length = int(self.headers.get("Content-Length", 0))
                 body = json.loads(self.rfile.read(length) or b"{}")
                 if split.path == "/api/study":
+                    modes = body.get("modes") or (
+                        [body["mode"]] if body.get("mode") else ["student"])
+                    if isinstance(modes, str):
+                        modes = [modes]
+                    if "all" in modes:
+                        modes = list(MODES)
+                    modes = [m for m in modes if m in MODES] or ["student"]
+                    if role == "student":
+                        if "student" not in modes:
+                            return self.send_json(
+                                {"error": "This mode is for the "
+                                          "teacher version. Student "
+                                          "notes are available — "
+                                          "paste a link with 📚 "
+                                          "Student notes selected."},
+                                403)
+                        modes = ["student"]
                     reply, _ = process_message(
-                        body.get("url", ""), modes=tuple(body.get("modes")
-                                                          or ["student"]))
+                        body.get("url", ""), modes=tuple(modes))
+                    reply["role"] = role
                     self.send_json(reply)
                 elif split.path == "/api/ask":
                     reply, _ = process_message(
@@ -891,7 +939,7 @@ def main():
         cmd_list()
     elif arg == "serve":
         serve(int(sys.argv[2]) if len(sys.argv) > 2
-              else int(os.environ.get("PORT", "7860")))
+              else int(os.environ.get("PORT", "8765")))
     elif arg == "ask" and len(sys.argv) >= 4:
         print(ask_about_study(sys.argv[2], " ".join(sys.argv[3:]))["answer"])
     elif arg.startswith("http"):
